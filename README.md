@@ -49,7 +49,7 @@ OpenCanary is the Open Source version of our commercial [Thinkst Canary](https:/
 * ARM64: Python 3.10+
 * _Optional_ SNMP requires the Python library Scapy
 * _Optional_ Samba module needs a working installation of Samba
-* _Optional_ Portscan uses iptables (not nftables) and is only supported on Linux-based operating systems
+* _Optional_ Portscan uses iptables (iptables-legacy is preferred when it works; otherwise iptables with the nf_tables backend is used) and is only supported on Linux-based operating systems
 
 ## Features
 
