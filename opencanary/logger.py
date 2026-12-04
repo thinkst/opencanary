@@ -7,10 +7,12 @@ import sys
 
 from datetime import datetime
 from logging.handlers import SocketHandler
-from twisted.internet import reactor
+from twisted.internet import reactor, threads
 import requests
 
 from opencanary.iphelper import check_ip
+
+DEFAULT_HTTP_TIMEOUT = (3, 5)
 
 
 class Singleton(type):
@@ -251,9 +253,10 @@ class HpfeedsHandler(logging.Handler):
 
 
 class SlackHandler(logging.Handler):
-    def __init__(self, webhook_url):
+    def __init__(self, webhook_url, timeout=DEFAULT_HTTP_TIMEOUT):
         logging.Handler.__init__(self)
         self.webhook_url = webhook_url
+        self.timeout = timeout
 
     def generate_msg(self, alert):
         msg = {}
@@ -266,20 +269,30 @@ class SlackHandler(logging.Handler):
             )
         return {"attachments": [msg]}
 
+    def _send(self, data):
+        try:
+            response = requests.post(self.webhook_url, json=data, timeout=self.timeout)
+            if response.status_code != 200:
+                print(
+                    "Error %s sending Slack message, the response was:\n%s"
+                    % (response.status_code, response.text)
+                )
+        except requests.RequestException as e:
+            print("Error sending Slack message: %s" % e)
+
     def emit(self, record):
         data = self.generate_msg(record)
-        response = requests.post(self.webhook_url, json=data)
-        if response.status_code != 200:
-            print(
-                "Error %s sending Slack message, the response was:\n%s"
-                % (response.status_code, response.text)
-            )
+        if reactor.running:
+            threads.deferToThread(self._send, data)
+        else:
+            self._send(data)
 
 
 class TeamsHandler(logging.Handler):
-    def __init__(self, webhook_url):
+    def __init__(self, webhook_url, timeout=DEFAULT_HTTP_TIMEOUT):
         logging.Handler.__init__(self)
         self.webhook_url = webhook_url
+        self.timeout = timeout
 
     def message(self, data):
         return {
@@ -342,16 +355,27 @@ class TeamsHandler(logging.Handler):
                 facts.extend(nested)
         return facts
 
+    def _send(self, headers, payload):
+        try:
+            response = requests.post(
+                self.webhook_url, headers=headers, json=payload, timeout=self.timeout
+            )
+            if response.status_code != 202:
+                print(
+                    "Error %s sending Teams message, the response was:\n%s"
+                    % (response.status_code, response.text)
+                )
+        except requests.RequestException as e:
+            print("Error sending Teams message: %s" % e)
+
     def emit(self, record):
         data = json.loads(record.msg)
         payload = self.message(data)
         headers = {"Content-Type": "application/json"}
-        response = requests.post(self.webhook_url, headers=headers, json=payload)
-        if response.status_code != 202:
-            print(
-                "Error %s sending Teams message, the response was:\n%s"
-                % (response.status_code, response.text)
-            )
+        if reactor.running:
+            threads.deferToThread(self._send, headers, payload)
+        else:
+            self._send(headers, payload)
 
 
 def map_string(data, mapping):
@@ -387,6 +411,27 @@ class WebhookHandler(logging.Handler):
         self.ignore = ignore
         self.kwargs = kwargs
 
+    def _send(self, data):
+        req_kwargs = dict(self.kwargs)
+        req_kwargs.setdefault("timeout", DEFAULT_HTTP_TIMEOUT)
+        try:
+            if "application/json" in req_kwargs.get("headers", {}).values():
+                response = requests.request(
+                    method=self.method, url=self.url, json=data, **req_kwargs
+                )
+            else:
+                response = requests.request(
+                    method=self.method, url=self.url, data=data, **req_kwargs
+                )
+
+            if response.status_code != self.status_code:
+                print(
+                    "Error %s sending Requests payload, the response was:\n%s"
+                    % (response.status_code, response.text)
+                )
+        except requests.RequestException as e:
+            print("Error sending Requests payload: %s" % e)
+
     def emit(self, record):
         message = self.format(record)
         if self.ignore is not None:
@@ -404,17 +449,7 @@ class WebhookHandler(logging.Handler):
                 data = self.data
             data = map_string(deepcopy(data), mapping)
 
-        if "application/json" in self.kwargs.get("headers", {}).values():
-            response = requests.request(
-                method=self.method, url=self.url, json=data, **self.kwargs
-            )
+        if reactor.running:
+            threads.deferToThread(self._send, data)
         else:
-            response = requests.request(
-                method=self.method, url=self.url, data=data, **self.kwargs
-            )
-
-        if response.status_code != self.status_code:
-            print(
-                "Error %s sending Requests payload, the response was:\n%s"
-                % (response.status_code, response.text)
-            )
+            self._send(data)
