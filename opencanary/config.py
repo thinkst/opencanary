@@ -51,7 +51,8 @@ NUMBER_RANGES = {
 
 
 TCP_LIMIT_SETTING = re.compile(
-    r"(?:rdp|vnc|tcpbanner_[1-9][0-9]*)\.(max_connections|idle_timeout|max_duration)"
+    r"(?:mongodb|mssql|mysql|rdp|vnc|tcpbanner_[1-9][0-9]*)"
+    r"\.(max_connections|idle_timeout|max_duration)"
 )
 
 
@@ -167,6 +168,9 @@ class Config:
                 integer=option == "max_connections",
                 allow_zero=option == "max_duration",
             )
+
+        if key == "mongodb.max_buffer_size":
+            parse_positive_number(key, val, integer=True)
 
         if key.endswith(".enabled"):
             if not ((val is True) or (val is False)):

@@ -6,9 +6,13 @@ It implements the MongoDB wire protocol to respond realistically to connection a
 """
 
 from opencanary.modules import CanaryService
+from opencanary.modules.resource_limits import (
+    BoundedConnectionFactory,
+    UNLIMITED_CONNECTION_DURATION,
+    positive_setting,
+)
 from twisted.internet.protocol import Protocol, Factory
 from twisted.application import internet
-from twisted.protocols.policies import TimeoutMixin
 import struct
 import re
 from datetime import datetime
@@ -62,12 +66,16 @@ BSON_BIN_LEN_FORMAT = "<I"
 # ---------------------------------------------------------------------------
 MONGO_MAX_BSON_OBJECT_SIZE = 16_777_216
 MONGO_MAX_MESSAGE_SIZE_BYTES = 48_000_000
+MONGO_DEFAULT_MAX_BUFFER_SIZE = 16 * 1024 * 1024
+MONGO_DEFAULT_MAX_CONNECTIONS = 10
+MONGO_DEFAULT_IDLE_TIMEOUT_SECONDS = 30 * 60
 # A SCRAM username field is a few dozen bytes and always sits at the start of the
 # client-first payload. Scanning the whole message (up to MONGO_MAX_MESSAGE_SIZE_BYTES)
 # is inefficient and unnecessary.
 MONGO_SASL_PAYLOAD_SCAN_LIMIT = 1024
 MONGO_MAX_WRITE_BATCH_SIZE = 100_000
 MONGO_LOGICAL_SESSION_TIMEOUT_MIN = 30
+MONGO_FRAME_TIMEOUT = 30
 MONGO_CONNECTION_ID = 1
 MONGO_MIN_WIRE_VERSION = 0
 MONGO_MAX_WIRE_VERSION = 9
@@ -124,7 +132,7 @@ CMD_COLLECTION_SUFFIX = "$cmd"
 CMD_QUERY_PREFIX = "query:"
 
 
-class MongoDBProtocol(Protocol, TimeoutMixin):
+class MongoDBProtocol(Protocol):
     """
     Implements MongoDB wire protocol to handle incoming connections.
     Supports OP_QUERY, OP_MSG (MongoDB 3.6+), and logs all authentication attempts.
@@ -140,9 +148,6 @@ class MongoDBProtocol(Protocol, TimeoutMixin):
         """Log new connection attempts"""
         self.transport_log_data = self.get_transport_log_data()
         self.factory.log_connection(self.transport)
-        self.setTimeout(
-            MONGO_LOGICAL_SESSION_TIMEOUT_MIN * 60
-        )  # Set a timeout for idle connections
 
     def get_transport_log_data(self):
         us = self.transport.getHost()
@@ -159,40 +164,45 @@ class MongoDBProtocol(Protocol, TimeoutMixin):
         Process incoming MongoDB wire protocol messages.
         Handles OP_QUERY (legacy) and OP_MSG (modern) opcodes.
         """
-        if len(self.buffer) + len(data) > MONGO_MAX_MESSAGE_SIZE_BYTES:
-            self.factory.log_error(self.transport, "Buffer overflow attempt")
-            self.transport.loseConnection()
-            return
-
-        if len(data) > 0:
-            self.resetTimeout()
-
-        self.buffer += data
+        data = self.buffer + data
+        self.buffer = b""
+        offset = 0
 
         # MongoDB message format: length (4 bytes), requestID (4), responseTo (4), opCode (4), payload
-        while len(self.buffer) >= MSG_HEADER_SIZE:
-            msg_length = struct.unpack(MSG_HEADER_LENGTH_FORMAT, self.buffer[0:4])[0]
+        while len(data) - offset >= MSG_HEADER_SIZE:
+            msg_length = struct.unpack_from(MSG_HEADER_LENGTH_FORMAT, data, offset)[0]
 
             if (
                 msg_length < MSG_HEADER_SIZE
-                or msg_length > MONGO_MAX_MESSAGE_SIZE_BYTES
+                or msg_length > self.factory.max_buffer_size
             ):
                 self.factory.log_error(
                     self.transport, f"Invalid message length: {msg_length}"
                 )
-                self.transport.loseConnection()
+                self.transport.abortConnection()
                 return
 
-            if len(self.buffer) < msg_length:
+            message_end = offset + msg_length
+            if message_end > len(data):
                 break  # Wait for complete message
 
-            message = self.buffer[:msg_length]
-            self.buffer = self.buffer[msg_length:]
+            self.transport.cancel_frame_timeout()
+            self.transport.reset_idle_timeout()
 
             try:
-                self.process_message(message)
+                self.process_message(data[offset:message_end])
             except Exception as e:
                 self.factory.log_error(self.transport, str(e))
+            offset = message_end
+
+        if len(data) - offset > self.factory.max_buffer_size:
+            self.factory.log_error(self.transport, "Buffer overflow attempt")
+            self.transport.abortConnection()
+            return
+
+        self.buffer = data[offset:]
+        if self.buffer:
+            self.transport.start_frame_timeout(MONGO_FRAME_TIMEOUT)
 
     def process_message(self, message):
         """Process a complete MongoDB wire protocol message"""
@@ -471,6 +481,7 @@ class MongoDBProtocol(Protocol, TimeoutMixin):
 
     def connectionLost(self, reason):
         """Log connection closure"""
+        self.buffer = b""
         self.factory.log_disconnect(**self.transport_log_data)
 
 
@@ -494,6 +505,15 @@ class CanaryMongoDB(Factory, CanaryService):
             CONFIG_KEY_LISTEN_ADDR, default=CONFIG_DEFAULT_LISTEN_ADDR
         )
         self.logtype = LOG_TYPE_MONGODB
+        self.max_buffer_size = min(
+            MONGO_MAX_MESSAGE_SIZE_BYTES,
+            positive_setting(
+                config,
+                "mongodb.max_buffer_size",
+                MONGO_DEFAULT_MAX_BUFFER_SIZE,
+                integer=True,
+            ),
+        )
 
     def buildProtocol(self, addr):
         """Factory method to build protocol instances"""
@@ -535,7 +555,16 @@ class CanaryMongoDB(Factory, CanaryService):
         self.log({"action": LOG_ACTION_DISCONNECT}, **kwargs)
 
     def getService(self):
-        return internet.TCPServer(self.port, self, interface=self.listen_addr)
+        factory = BoundedConnectionFactory(
+            self,
+            self.config,
+            "mongodb",
+            default_max_connections=MONGO_DEFAULT_MAX_CONNECTIONS,
+            default_timeout=MONGO_DEFAULT_IDLE_TIMEOUT_SECONDS,
+            default_max_duration=UNLIMITED_CONNECTION_DURATION,
+            reset_timeout_on_data=False,
+        )
+        return internet.TCPServer(self.port, factory, interface=self.listen_addr)
 
 
 CanaryServiceFactory = CanaryMongoDB

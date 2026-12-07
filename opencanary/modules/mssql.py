@@ -1,7 +1,10 @@
 from opencanary.modules import CanaryService
+from opencanary.modules.resource_limits import (
+    BoundedConnectionFactory,
+    UNLIMITED_CONNECTION_DURATION,
+)
 from opencanary.config import ConfigException
 
-from twisted.protocols.policies import TimeoutMixin
 from twisted.internet.protocol import Protocol
 from twisted.internet.protocol import Factory
 from twisted.application import internet
@@ -9,6 +12,8 @@ from ntlmlib.messages import ChallengeResponse, TargetInfo
 
 import struct
 import collections
+
+DEFAULT_IDLE_TIMEOUT = 15
 
 # Monkeypatch bug in ntmllib
 if getattr(TargetInfo, "getData", None) is None:
@@ -24,7 +29,7 @@ TDSPacket = collections.namedtuple(
 PreLoginOption = collections.namedtuple("PreLoginOption", "token data")
 
 
-class MSSQLProtocol(Protocol, TimeoutMixin):
+class MSSQLProtocol(Protocol):
     # overview https://msdn.microsoft.com/en-us/library/dd357422.aspx
 
     TDS_HEADER_LEN = 8
@@ -104,10 +109,8 @@ class MSSQLProtocol(Protocol, TimeoutMixin):
     }
 
     def __init__(self, factory):
-        self._busyReceiving = False
         self._buffer = b""
         self.factory = factory
-        self.setTimeout(10)
 
     @staticmethod
     def build_packet(tds):
@@ -263,30 +266,6 @@ class MSSQLProtocol(Protocol, TimeoutMixin):
 
         return data
 
-    def consume_packet(self):
-        """Consume TDS packet off buffer"""
-        hlen = MSSQLProtocol.TDS_HEADER_LEN
-        if len(self._buffer) < hlen:
-            return None
-
-        try:
-            header = list(struct.unpack(">BBHHBB", self._buffer[:hlen]))
-            plen = header[2]
-            del header[2]
-            if len(self._buffer) >= plen:
-                payload = self._buffer[hlen:plen]
-                self._buffer = self._buffer[plen:]
-                tds = TDSPacket._make(header + [payload])
-                return tds
-            else:
-                # Whole payload not yet received. Leave header in
-                # buffer but return copy of header anyway
-                return TDSPacket._make(header + [None])
-        except Exception as e:
-            print(e)
-
-        return None
-
     @staticmethod
     def buildChallengeToken():
         spnegoheader = b"\xa1\x82\x01Y0\x82\x01U\xa0\x03\n\x01\x01\xa1\x0c\x06\n+\x06\x01\x04\x01\x827\x02\x02\n\xa2\x82\x01>\x04\x82\x01:"
@@ -308,9 +287,6 @@ class MSSQLProtocol(Protocol, TimeoutMixin):
         return b"\xed" + struct.pack("<H", len(payload)) + payload
 
     def process(self, tds):
-        if tds.payload is None:
-            return
-
         if tds == MSSQLProtocol.NMAP_PROBE_1:
             self.transport.write(
                 MSSQLProtocol.NMAP_PROBE_1_RESP[self.factory.canaryservice.version]
@@ -421,22 +397,38 @@ class MSSQLProtocol(Protocol, TimeoutMixin):
             self.transport.abortConnection()
 
     def dataReceived(self, data):
-        self._buffer += data
-        self.resetTimeout()
+        data = self._buffer + data
+        header_len = self.TDS_HEADER_LEN
+        offset = 0
 
-        if self._busyReceiving:
-            return
+        while len(data) - offset >= header_len:
+            packet_type, status, length, spid, packet_id, window = struct.unpack_from(
+                ">BBHHBB", data, offset
+            )
+            if length < header_len:
+                self._buffer = b""
+                self.transport.abortConnection()
+                return
 
-        try:
-            self._busyReceiving = True
-            tds = self.consume_packet()
-            if tds is not None:
-                self.process(tds)
-        finally:
-            self._busyReceiving = False
+            packet_end = offset + length
+            if packet_end > len(data):
+                break
 
-    def timeoutConnection(self):
-        self.transport.abortConnection()
+            payload = data[offset + header_len : packet_end]
+            self.transport.reset_idle_timeout()
+            self.process(
+                TDSPacket(packet_type, status, spid, packet_id, window, payload)
+            )
+            if self.transport.disconnecting:
+                self._buffer = b""
+                return
+            offset = packet_end
+
+        # The 16-bit packet length bounds the unconsumed bytes to one partial packet.
+        self._buffer = data[offset:]
+
+    def connectionLost(self, reason):
+        self._buffer = b""
 
 
 class SQLFactory(Factory):
@@ -461,4 +453,12 @@ class MSSQL(CanaryService):
     def getService(self):
         factory = SQLFactory()
         factory.canaryservice = self
+        factory = BoundedConnectionFactory(
+            factory,
+            self.config,
+            "mssql",
+            default_timeout=DEFAULT_IDLE_TIMEOUT,
+            default_max_duration=UNLIMITED_CONNECTION_DURATION,
+            reset_timeout_on_data=False,
+        )
         return internet.TCPServer(self.port, factory, interface=self.listen_addr)
