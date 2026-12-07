@@ -1,4 +1,4 @@
-from copy import deepcopy
+from copy import copy, deepcopy
 import simplejson as json
 import logging.config
 import socket
@@ -7,10 +7,16 @@ import sys
 
 from datetime import datetime
 from logging.handlers import SocketHandler
+from queue import Empty, Queue
+from threading import Thread, current_thread
 from twisted.internet import reactor
 import requests
 
 from opencanary.iphelper import check_ip
+
+HTTP_ALERT_QUEUE_SIZE = 128
+HTTP_ALERT_REQUEST_TIMEOUT = (3.05, 5)
+HTTP_ALERT_SHUTDOWN_TIMEOUT = 5
 
 
 class Singleton(type):
@@ -250,10 +256,101 @@ class HpfeedsHandler(logging.Handler):
             print("Error on publishing to server")
 
 
-class SlackHandler(logging.Handler):
+class HTTPAlertHandler(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        # Reserve a slot for the shutdown marker even when the alert queue is full.
+        self._pending = Queue(maxsize=HTTP_ALERT_QUEUE_SIZE + 1)
+        self._queue_full = False
+        self._worker = None
+        # twistd loads the application and its handlers before daemonizing.
+        reactor.callWhenRunning(self._start_worker)
+
+    def _start_worker(self):
+        with self.lock:
+            if not self._closed and self._worker is None:
+                self._worker = Thread(target=self._deliver_pending, daemon=True)
+                self._worker.start()
+
+    def _prepare(self, record):
+        return copy(record)
+
+    def emit(self, record):
+        with self.lock:
+            if self._closed:
+                return
+            try:
+                alert = self._prepare(record)
+            except Exception:
+                self.handleError(record)
+                return
+            if alert is None:
+                return
+            if self._pending.qsize() >= HTTP_ALERT_QUEUE_SIZE:
+                if not self._queue_full:
+                    self._queue_full = True
+                    print(
+                        f"{type(self).__name__} queue full, dropping alerts",
+                        file=sys.stderr,
+                    )
+            else:
+                self._pending.put_nowait(alert)
+                self._queue_full = False
+
+    def _deliver_pending(self):
+        while True:
+            alert = self._pending.get()
+            if alert is None:
+                return
+            try:
+                self._deliver(alert)
+            except Exception as error:
+                print(
+                    f"{type(self).__name__} delivery failed ({type(error).__name__})",
+                    file=sys.stderr,
+                )
+
+    def _send(self, method, url, expected_status, **options):
+        if options.get("timeout") is None:
+            options["timeout"] = HTTP_ALERT_REQUEST_TIMEOUT
+        options.setdefault("stream", True)
+        with requests.request(method=method, url=url, **options) as response:
+            if response.status_code != expected_status:
+                print(
+                    f"{type(self).__name__} received HTTP {response.status_code}, "
+                    f"expected {expected_status}",
+                    file=sys.stderr,
+                )
+
+    def close(self):
+        with self.lock:
+            if self._closed:
+                return
+            super().close()
+            worker = self._worker
+            if worker is not None:
+                self._pending.put_nowait(None)
+        if worker is not None:
+            if worker is current_thread():
+                return
+            worker.join(HTTP_ALERT_SHUTDOWN_TIMEOUT)
+            if not worker.is_alive():
+                return
+
+        # The worker may still be inside a request. Discard its remaining queue.
+        while True:
+            try:
+                self._pending.get_nowait()
+            except Empty:
+                break
+        if worker is not None:
+            self._pending.put_nowait(None)
+
+
+class SlackHandler(HTTPAlertHandler):
     def __init__(self, webhook_url):
-        logging.Handler.__init__(self)
         self.webhook_url = webhook_url
+        super().__init__()
 
     def generate_msg(self, alert):
         msg = {}
@@ -266,20 +363,15 @@ class SlackHandler(logging.Handler):
             )
         return {"attachments": [msg]}
 
-    def emit(self, record):
+    def _deliver(self, record):
         data = self.generate_msg(record)
-        response = requests.post(self.webhook_url, json=data)
-        if response.status_code != 200:
-            print(
-                "Error %s sending Slack message, the response was:\n%s"
-                % (response.status_code, response.text)
-            )
+        self._send("POST", self.webhook_url, 200, json=data)
 
 
-class TeamsHandler(logging.Handler):
+class TeamsHandler(HTTPAlertHandler):
     def __init__(self, webhook_url):
-        logging.Handler.__init__(self)
         self.webhook_url = webhook_url
+        super().__init__()
 
     def message(self, data):
         return {
@@ -342,16 +434,11 @@ class TeamsHandler(logging.Handler):
                 facts.extend(nested)
         return facts
 
-    def emit(self, record):
+    def _deliver(self, record):
         data = json.loads(record.msg)
         payload = self.message(data)
         headers = {"Content-Type": "application/json"}
-        response = requests.post(self.webhook_url, headers=headers, json=payload)
-        if response.status_code != 202:
-            print(
-                "Error %s sending Teams message, the response was:\n%s"
-                % (response.status_code, response.text)
-            )
+        self._send("POST", self.webhook_url, 202, headers=headers, json=payload)
 
 
 def map_string(data, mapping):
@@ -375,24 +462,26 @@ def map_string(data, mapping):
     return data
 
 
-class WebhookHandler(logging.Handler):
+class WebhookHandler(HTTPAlertHandler):
     def __init__(
         self, url, method="POST", data=None, status_code=200, ignore=None, **kwargs
     ):
-        logging.Handler.__init__(self)
         self.url = url
         self.method = method
         self.data = data
         self.status_code = status_code
         self.ignore = ignore
         self.kwargs = kwargs
+        super().__init__()
 
-    def emit(self, record):
+    def _prepare(self, record):
         message = self.format(record)
         if self.ignore is not None:
             if any(e in message for e in self.ignore):
-                return
+                return None
+        return message
 
+    def _deliver(self, message):
         mapping = {"message": message}
         if self.data is None:
             data = mapping
@@ -404,17 +493,11 @@ class WebhookHandler(logging.Handler):
                 data = self.data
             data = map_string(deepcopy(data), mapping)
 
-        if "application/json" in self.kwargs.get("headers", {}).values():
-            response = requests.request(
-                method=self.method, url=self.url, json=data, **self.kwargs
-            )
-        else:
-            response = requests.request(
-                method=self.method, url=self.url, data=data, **self.kwargs
-            )
-
-        if response.status_code != self.status_code:
-            print(
-                "Error %s sending Requests payload, the response was:\n%s"
-                % (response.status_code, response.text)
-            )
+        options = dict(self.kwargs)
+        payload_key = (
+            "json"
+            if "application/json" in options.get("headers", {}).values()
+            else "data"
+        )
+        options[payload_key] = data
+        self._send(self.method, self.url, self.status_code, **options)

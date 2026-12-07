@@ -1,6 +1,8 @@
 # HTTP Webhook Alerts
 OpenCanary includes a customizable Webhook logging handler to send data to an HTTP endpoint. The handler has a few defaults for a basic configuration but is flexible enough that it can be customized for advanced usage.
 
+Webhook, Slack and Teams handlers send alerts through a background worker per handler. Each worker can queue up to 128 pending alerts and drops new alerts for that destination when its queue is full. HTTP requests default to a 3.05-second connect timeout and a 5-second read timeout. The generic webhook handler accepts a Requests `timeout` override. Webhook ignore rules run before alerts enter the queue. Closing a handler gives its worker up to five seconds to finish accepted alerts. Alerts still pending after that period are dropped.
+
 The following configuration options are required for this handler:
 
 * **class** - Use "opencanary.logger.WebhookHandler".
