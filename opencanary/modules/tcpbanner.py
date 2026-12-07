@@ -1,9 +1,13 @@
 from opencanary.modules import CanaryService
+from opencanary.modules.resource_limits import BoundedConnectionFactory
 import socket
 
 from twisted.internet.protocol import Protocol
 from twisted.internet.protocol import Factory
 from twisted.application import internet
+
+DEFAULT_IDLE_TIMEOUT = 60
+DEFAULT_MAX_CONNECTION_DURATION = 0
 
 
 class ProtocolError(Exception):
@@ -232,6 +236,15 @@ class CanaryTCPBanner(CanaryService):
                 factory.canaryservice = self
                 port = self.config.getVal(
                     "tcpbanner_" + str(i) + ".port", default=8000 + i
+                )
+                factory = BoundedConnectionFactory(
+                    factory,
+                    self.config,
+                    "tcpbanner_" + str(i),
+                    default_timeout=(
+                        None if factory.keep_alive_enabled else DEFAULT_IDLE_TIMEOUT
+                    ),
+                    default_max_duration=DEFAULT_MAX_CONNECTION_DURATION,
                 )
                 services.append(internet.TCPServer(port, factory))
         return services

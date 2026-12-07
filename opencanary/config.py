@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import itertools
+import math
 import string
 import re
 from os.path import expanduser
@@ -47,6 +48,29 @@ INTEGER_RANGES = {
 NUMBER_RANGES = {
     "redis.timeout": (0, None),
 }
+
+
+TCP_LIMIT_SETTING = re.compile(
+    r"(?:rdp|vnc|tcpbanner_[1-9][0-9]*)\.(max_connections|idle_timeout|max_duration)"
+)
+
+
+def parse_positive_number(key, value, *, integer=False, allow_zero=False):
+    try:
+        number = float(value)
+        if (
+            isinstance(value, bool)
+            or not math.isfinite(number)
+            or number < 0
+            or (number == 0 and not allow_zero)
+        ):
+            raise ValueError()
+        if integer and number != int(number):
+            raise ValueError()
+    except (TypeError, ValueError, OverflowError):
+        requirement = "non-negative" if allow_zero else "positive"
+        raise ConfigException(key, "Must be a finite %s number" % requirement)
+    return int(number) if integer else number
 
 
 class Config:
@@ -133,6 +157,16 @@ class Config:
         Raise config error message on failure.
         TODO: delegate module tests to appropriate module
         """
+
+        limit_setting = TCP_LIMIT_SETTING.fullmatch(key)
+        if limit_setting:
+            option = limit_setting[1]
+            parse_positive_number(
+                key,
+                val,
+                integer=option == "max_connections",
+                allow_zero=option == "max_duration",
+            )
 
         if key.endswith(".enabled"):
             if not ((val is True) or (val is False)):
