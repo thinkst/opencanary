@@ -59,13 +59,14 @@ class GitProtocol(TimeoutMixin, Protocol):
             raise ProtocolError()
 
     def _buildResponseAndSend(self, command):
-        project = command[17 : 17 + command[17:].find("host")]
-        request = command[command.find("=") + 1 :]
-        self._logAlert(project, request)
-        pre_response = "ERR no such repository: " + project
-        response_size = "{:04x}".format(int(len(pre_response) + 4))
-        response = response_size + pre_response
-        self.transport.write(response.encode() + "\n".encode())
+        project = command[17 : 17 + command[17:].find(b"host")]
+        request = command[command.find(b"=") + 1 :]
+        self._logAlert(
+            project.decode(errors="replace"), request.decode(errors="replace")
+        )
+        pre_response = b"ERR no such repository: " + project
+        response_size = f"{len(pre_response) + 4:04x}".encode()
+        self.transport.write(response_size + pre_response + b"\n")
 
     def _logAlert(self, project, request):
         logdata = {"REPO": project[:-1], "HOST": request[:-1]}
@@ -90,7 +91,7 @@ class GitProtocol(TimeoutMixin, Protocol):
 
                 git_command = self._data[4:]
                 if git_command[:15] == b"git-upload-pack":
-                    self._buildResponseAndSend(git_command.decode("utf-8"))
+                    self._buildResponseAndSend(git_command)
                     self._data = b""
                 else:
                     raise ProtocolError()
