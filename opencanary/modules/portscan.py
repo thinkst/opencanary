@@ -103,21 +103,47 @@ class CanaryPortscan(CanaryService):
     ):
         pass
 
-    def set_iptables_rules(self):
-        iptables_path = shutil.which("iptables-legacy", path=STDPATH)
+    @staticmethod
+    def find_iptables():
+        """Return the path of an iptables binary that can use the mangle table.
 
-        if not iptables_path:
-            iptables_path = shutil.which("iptables", path=STDPATH)
+        iptables-legacy is preferred when it works, so existing installs keep
+        their current backend. Otherwise plain iptables is used, whichever
+        backend it has: the LOG, limit and u32 rules below behave the same
+        with the nf_tables backend. This matters on kernels that ship without
+        the legacy ip_tables module, where iptables-legacy cannot work.
+        """
+        candidates = []
+        for name in ("iptables-legacy", "iptables"):
+            path = shutil.which(name, path=STDPATH)
+            if path and path not in candidates:
+                candidates.append(path)
 
-        if not iptables_path:
+        if not candidates:
             err = "Portscan module failed to start as iptables cannot be found. Please install iptables."
             print(err)
             raise Exception(err)
 
-        if b"nf_tables" in subprocess.check_output([iptables_path, "--version"]):
-            err = "Portscan module failed to start as iptables-legacy cannot be found. Please install iptables-legacy"
-            print(err)
-            raise Exception(err)
+        for path in candidates:
+            probe = ["sudo", path, "-t", "mangle", "-n", "-L", "PREROUTING"]
+            if (
+                subprocess.call(
+                    probe, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
+                == 0
+            ):
+                return path
+
+        err = (
+            "Portscan module failed to start as none of %s can access the "
+            "mangle table. Check that iptables works on this kernel."
+            % ", ".join(candidates)
+        )
+        print(err)
+        raise Exception(err)
+
+    def set_iptables_rules(self):
+        iptables_path = self.find_iptables()
 
         os.system(
             'sudo {0} -t mangle -D PREROUTING -p tcp -i lo -j LOG --log-level=warning --log-prefix="canaryfw: " -m limit --limit="{1}/hour"'.format(
