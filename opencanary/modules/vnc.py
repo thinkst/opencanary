@@ -1,4 +1,5 @@
 from opencanary.modules import CanaryService
+from opencanary.modules.resource_limits import BoundedConnectionFactory
 
 from twisted.internet.protocol import Protocol
 from twisted.internet.protocol import Factory
@@ -7,6 +8,8 @@ from twisted.application import internet
 from opencanary.modules.des import des
 
 import os
+
+DEFAULT_IDLE_TIMEOUT = 20
 
 RFB_33 = b"003.003"
 RFB_37 = b"003.007"
@@ -177,7 +180,10 @@ class CanaryVNC(Factory, CanaryService):
         self.logtype = logger.LOG_VNC
 
     def getService(self):
-        return internet.TCPServer(self.port, self, interface=self.listen_addr)
+        factory = BoundedConnectionFactory(
+            self, self.config, "vnc", default_timeout=DEFAULT_IDLE_TIMEOUT
+        )
+        return internet.TCPServer(self.port, factory, interface=self.listen_addr)
 
 
 CanaryServiceFactory = CanaryVNC

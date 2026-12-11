@@ -1,10 +1,13 @@
 import re
 
 from opencanary.modules import CanaryService
+from opencanary.modules.resource_limits import BoundedConnectionFactory
 
 from twisted.internet.protocol import Protocol
 from twisted.internet.protocol import Factory
 from twisted.application import internet
+
+DEFAULT_IDLE_TIMEOUT = 30
 
 
 class RemoteDesktopProtocol(Protocol):
@@ -50,7 +53,10 @@ class CanaryRDP(Factory, CanaryService):
         self.logtype = logger.LOG_RDP
 
     def getService(self):
-        return internet.TCPServer(self.port, self, interface=self.listen_addr)
+        factory = BoundedConnectionFactory(
+            self, self.config, "rdp", default_timeout=DEFAULT_IDLE_TIMEOUT
+        )
+        return internet.TCPServer(self.port, factory, interface=self.listen_addr)
 
 
 CanaryServiceFactory = CanaryRDP

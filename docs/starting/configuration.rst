@@ -372,4 +372,32 @@ These configuration options are also available.
      - 120
      - Seconds a Telnet connection may remain inactive before it is closed.
 
+TCP Resource Limits
+~~~~~~~~~~~~~~~~~~~
+
+The RDP, VNC and TCP banner listeners limit concurrent connections and idle time. They also support optional limits on total connection lifetime.
+
+Use the prefixes ``rdp``, ``vnc`` or a specific banner instance such as ``tcpbanner_1`` for the following options:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Option Key
+     - Default
+     - Description
+   * - <prefix>.max_connections
+     - 32
+     - Maximum concurrent accepted connections per listener. Excess connections are closed immediately.
+   * - <prefix>.idle_timeout
+     - 30 for RDP, 20 for VNC, and 60 for TCP banners. TCP banners with keepalive enabled have no application idle timeout by default.
+     - Seconds without incoming data before the connection is aborted.
+   * - <prefix>.max_duration
+     - 0 for TCP banners and 60 for RDP and VNC
+     - Maximum connection lifetime in seconds, even when the client keeps sending data. Set to 0 for no total lifetime limit.
+
+A ``max_duration`` of 0 disables the connection lifetime limit. Set ``idle_timeout`` explicitly to apply an application idle timeout to a banner instance's keepalive connections. TCP keepalive probes do not reset this timer.
+
+Contact
+-------
+
 Should you have any other questions regarding configuration or setup, please do not hesitate to contact us on `GitHub <https://github.com/thinkst/opencanary>`_.
