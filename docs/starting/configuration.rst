@@ -375,9 +375,9 @@ These configuration options are also available.
 TCP Resource Limits
 ~~~~~~~~~~~~~~~~~~~
 
-The RDP, VNC and TCP banner listeners limit concurrent connections and idle time. They also support optional limits on total connection lifetime.
+The MongoDB, MSSQL, MySQL, RDP, VNC and TCP banner listeners limit concurrent connections and idle time. They also support optional limits on total connection lifetime.
 
-Use the prefixes ``rdp``, ``vnc`` or a specific banner instance such as ``tcpbanner_1`` for the following options:
+Use the prefixes ``mongodb``, ``mssql``, ``mysql``, ``rdp``, ``vnc`` or a specific banner instance such as ``tcpbanner_1`` for the following options:
 
 .. list-table::
    :header-rows: 1
@@ -386,16 +386,19 @@ Use the prefixes ``rdp``, ``vnc`` or a specific banner instance such as ``tcpban
      - Default
      - Description
    * - <prefix>.max_connections
-     - 32
+     - 10 for MongoDB; 32 otherwise
      - Maximum concurrent accepted connections per listener. Excess connections are closed immediately.
    * - <prefix>.idle_timeout
-     - 30 for RDP, 20 for VNC, and 60 for TCP banners. TCP banners with keepalive enabled have no application idle timeout by default.
-     - Seconds without incoming data before the connection is aborted.
+     - 1800 for MongoDB, 15 for MSSQL, 10 for MySQL, 30 for RDP, 20 for VNC, and 60 for TCP banners. TCP banners with keepalive enabled have no application idle timeout by default.
+     - Seconds without incoming data before the connection is aborted. For MongoDB and MSSQL, only a complete message or packet resets this timer.
    * - <prefix>.max_duration
-     - 0 for TCP banners and 60 for RDP and VNC
+     - 0 for MongoDB, MSSQL and TCP banner; 60 otherwise
      - Maximum connection lifetime in seconds, even when the client keeps sending data. Set to 0 for no total lifetime limit.
+   * - mongodb.max_buffer_size
+     - 16777216 (16 MiB)
+     - Maximum receive buffer and declared message size in bytes, capped at 48000000. The handshake always advertises MongoDB's standard 48000000-byte message limit and 16 MiB BSON document limit. Messages exceeding the configured receive limit cause the connection to close.
 
-A ``max_duration`` of 0 disables the connection lifetime limit. Set ``idle_timeout`` explicitly to apply an application idle timeout to a banner instance's keepalive connections. TCP keepalive probes do not reset this timer.
+A ``max_duration`` of 0 disables the connection lifetime limit. A partial MongoDB message must complete within 30 seconds of its first bytes. Set ``idle_timeout`` explicitly to apply an application idle timeout to a banner instance's keepalive connections. TCP keepalive probes do not reset this timer.
 
 Contact
 -------
