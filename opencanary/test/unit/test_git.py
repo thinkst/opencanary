@@ -66,6 +66,14 @@ def test_git_rejects_more_than_maximum_packet_size():
     assert protocol.timeOut is None
 
 
+def test_git_logs_and_releases_packets_with_non_utf8_paths():
+    protocol = build_git_protocol()
+    protocol.dataReceived(git_packet().replace(b"test.git", b"test.gi\xff"))
+
+    assert protocol.factory.logs == [{"REPO": "test.gi\ufffd", "HOST": "localhost"}]
+    assert protocol._data == b""
+
+
 def test_git_accepts_exactly_maximum_packet_size_then_rejects_more_data():
     protocol = build_git_protocol()
     command = b"git-upload-pack /test.git\0host=localhost\0"
