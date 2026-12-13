@@ -12,8 +12,10 @@ RUN apt-get update && apt-get -yq install --no-install-recommends \
 # Install pinned release from PyPI with optional dependencies for SNMP/packet capture
 RUN uv pip install --system "opencanary[required-for-snmp]"
 
-# Set the default application we are running
-ENTRYPOINT [ "opencanaryd" ]
+# Set the default application we are running.
+# A pid file left by a previous run (bin/opencanaryd PIDFILE) would stop the
+# container from starting again after `docker restart`, so remove it first.
+ENTRYPOINT [ "/bin/sh", "-c", "rm -f /var/run/opencanaryd.pid && exec opencanaryd \"$@\"", "opencanaryd" ]
 
 # Set the default arguments to be used for the entrypoint
 CMD [ "--dev", "--uid=nobody", "--gid=nogroup" ]
