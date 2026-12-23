@@ -243,7 +243,7 @@ class HpfeedsHandler(logging.Handler):
         self.port = int(port)
         self.ident = str(ident)
         self.secret = str(secret)
-        self.channels = map(str, channels)
+        self.channels = [str(channel) for channel in channels]
         hpc = hpfeeds.new(self.host, self.port, self.ident, self.secret)
         hpc.subscribe(channels)
         self.hpc = hpc
