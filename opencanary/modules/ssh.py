@@ -166,6 +166,9 @@ class HoneyPotTransport(transport.SSHServerTransport):
         if not self.gotVersion:
             return
         transport.SSHServerTransport.sendKexInit(self)
+        # Twisted may answer the client's KEXINIT while dataReceived is still
+        # running, so remember that ours is out and is not sent twice
+        self.hadVersion = True
 
     def dataReceived(self, data):
         transport.SSHServerTransport.dataReceived(self, data)
