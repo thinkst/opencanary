@@ -11,6 +11,13 @@ import os
 import re
 
 
+def _to_text(value):
+    # The logger cannot serialise bytes that are not valid UTF-8.
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
+
 class CanaryRequest(Request):
     allowedMethods = [
         "GET",
@@ -140,13 +147,13 @@ class BasicLogin(Resource):
 
     def render_GET(self, request, loginFailed=False):
         if not loginFailed:
-            useragent = request.getHeader("user-agent")
+            useragent = _to_text(request.getHeader(b"user-agent"))
             if not useragent:
                 useragent = "<not supplied>"
 
             logdata = {
                 "SKIN": self.skin,
-                "HOSTNAME": request.getRequestHostname(),
+                "HOSTNAME": _to_text(request.getRequestHostname()),
                 "PATH": request.path,
                 "USERAGENT": useragent,
             }
@@ -158,14 +165,14 @@ class BasicLogin(Resource):
 
     def render_POST(self, request):
         try:
-            username = request.args[b"username"][0]
+            username = _to_text(request.args[b"username"][0])
         except (KeyError, IndexError):
             username = "<not supplied>"
         try:
-            password = request.args[b"password"][0]
+            password = _to_text(request.args[b"password"][0])
         except (KeyError, IndexError):
             password = "<not supplied>"
-        useragent = request.getHeader(b"user-agent")
+        useragent = _to_text(request.getHeader(b"user-agent"))
         if not useragent:
             useragent = "<not supplied>"
 
@@ -173,7 +180,7 @@ class BasicLogin(Resource):
             "USERNAME": username,
             "PASSWORD": password,
             "SKIN": self.skin,
-            "HOSTNAME": request.getRequestHostname(),
+            "HOSTNAME": _to_text(request.getRequestHostname()),
             "PATH": request.path,
             "USERAGENT": useragent,
         }
@@ -214,14 +221,14 @@ class BasicLogin(Resource):
 
     def _log_unimplemented_method(self, request):
         if self.log_unimplemented_methods:
-            useragent = request.getHeader("user-agent")
+            useragent = _to_text(request.getHeader(b"user-agent"))
             if not useragent:
                 useragent = "<not supplied>"
 
             logtype = self.factory.logger.LOG_HTTP_UNIMPLEMENTED_METHOD
             logdata = {
                 "SKIN": self.skin,
-                "HOSTNAME": request.getRequestHostname(),
+                "HOSTNAME": _to_text(request.getRequestHostname()),
                 "PATH": request.path,
                 "USERAGENT": useragent,
                 "REQUEST_TYPE": request.method,
@@ -238,14 +245,14 @@ class RedirectCustomHeaders(Redirect):
 
     def render(self, request):
         if self.factory.config.getVal("http.log_redirect_request", default=False):
-            useragent = request.getHeader("user-agent")
+            useragent = _to_text(request.getHeader(b"user-agent"))
             if not useragent:
                 useragent = "<not supplied>"
 
             logtype = self.factory.logger.LOG_HTTP_REDIRECT
 
             logdata = {
-                "HOSTNAME": request.getRequestHostname(),
+                "HOSTNAME": _to_text(request.getRequestHostname()),
                 "PATH": request.path,
                 "USERAGENT": useragent,
             }

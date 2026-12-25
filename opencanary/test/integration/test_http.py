@@ -85,6 +85,66 @@ def test_log_in_to_http_with_parameters(http_server):
     assert last_log["logdata"]["PASSWORD"] == "test_pass"
 
 
+@pytest.mark.parametrize(
+    "body, username, password",
+    [
+        pytest.param("username=adm%FFin&password=x", "adm\ufffdin", "x", id="username"),
+        pytest.param("username=admin&password=x%FF", "admin", "x\ufffd", id="password"),
+    ],
+)
+def test_log_in_to_http_with_non_utf8_parameters(http_server, body, username, password):
+    """
+    A login whose credentials are not valid UTF-8 should still get the
+    login page and be logged, with the invalid bytes replaced (issue #554).
+    """
+    start = http_server.get_log_count()
+    request = requests.post(
+        f"{http_server.url}/index.html",
+        data=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        timeout=5,
+    )
+    assert request.status_code == 200
+    assert "Synology DiskStation" in request.text
+    last_log = http_server.get_matching_log(
+        start, lambda entry: entry.get("logtype") == 3001
+    )
+    assert last_log["logdata"]["USERNAME"] == username
+    assert last_log["logdata"]["PASSWORD"] == password
+
+
+@pytest.mark.parametrize(
+    "request_type, path, status_code, logtype",
+    [
+        pytest.param("GET", "/index.html", 200, 3000, id="get"),
+        pytest.param("POST", "/index.html", 200, 3001, id="post"),
+        pytest.param("PUT", "/index.html", 405, 3002, id="unimplemented"),
+        pytest.param("GET", "/", 302, 3003, id="redirect"),
+    ],
+)
+def test_http_logs_non_utf8_headers(
+    http_server, request_type, path, status_code, logtype
+):
+    """
+    User-Agent and Host headers that are not valid UTF-8 should not stop
+    the request from being answered and logged.
+    """
+    start = http_server.get_log_count()
+    request = requests.request(
+        request_type,
+        f"{http_server.url}{path}",
+        headers={"User-Agent": b"agent\xff", "Host": b"canary\xff"},
+        allow_redirects=False,
+        timeout=5,
+    )
+    assert request.status_code == status_code
+    last_log = http_server.get_matching_log(
+        start, lambda entry: entry.get("logtype") == logtype
+    )
+    assert last_log["logdata"]["USERAGENT"] == "agent\ufffd"
+    assert last_log["logdata"]["HOSTNAME"] == "canary\ufffd"
+
+
 def test_get_directory_listing(http_server):
     """
     Try to get a directory listing should result in a 403 Forbidden message.
