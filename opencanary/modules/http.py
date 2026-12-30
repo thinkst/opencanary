@@ -29,6 +29,10 @@ class CanaryRequest(Request):
             self.length = None
             self.transport.loseConnection()
             return
+        if self.path == b"*":
+            self.transport.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+            self.transport.loseConnection()
+            return
         Request.process(self)
 
 
